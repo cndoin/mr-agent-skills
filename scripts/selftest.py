@@ -46,6 +46,10 @@ def clean_env(extra=None):
     for k in CRED_VARS:
         e.pop(k, None)
     e.pop("PYTHONPATH", None)  # 防止宿主环境里的假 mragent 影响导入
+    # 子进程和本进程必须用同一个编码解释标准输出。宿主可能是 GBK 控制台，也可能是
+    # PYTHONIOENCODING=utf-8 的环境；不钉住就会两边不一致 —— 父进程按 GBK 解码子进程的 UTF-8，
+    # 得到 UnicodeDecodeError，stdout 变成 None，后续 json.loads 直接崩。
+    e["PYTHONIOENCODING"] = "utf-8"
     if extra:
         e.update(extra)
     return e
@@ -53,9 +57,9 @@ def clean_env(extra=None):
 
 def run(args, cwd=None, env=None, timeout=180):
     try:
-        p = subprocess.run([PY] + list(args), capture_output=True, text=True,
+        p = subprocess.run([PY] + list(args), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            cwd=cwd, env=clean_env(env), timeout=timeout)
-        return p.returncode, p.stdout, p.stderr
+        return p.returncode, p.stdout or "", p.stderr or ""
     except subprocess.TimeoutExpired:
         return "TIMEOUT", "", ""
     except Exception as exc:
@@ -75,7 +79,8 @@ def case(name, args, expect_exit=None, cwd=None, env=None, check=None,
             data = json.loads(out)
         except Exception as exc:
             ok = False
-            detail.append("stdout 非合法 JSON: %s | 前120=%r" % (str(exc)[:60], out[:120]))
+            preview = out[:120] if isinstance(out, str) else repr(out)[:120]
+            detail.append("stdout 非合法 JSON: %s | 前120=%r" % (str(exc)[:60], preview))
     if ok and check and not check(data):
         ok = False
         detail.append("断言失败")
