@@ -392,8 +392,33 @@ def group_d(base):
                   "D12 mr_gwas 精确匹配"):
             skip(n, "opengwas.csv 不可用（网络受限），请先 --fetch", group="D")
     case("D13 mr_gwas 缺 keyword", ["mr_gwas.py"], 2, cwd=TOOLS, group="D")
+    # serve_web.py --check reports (a) whether Streamlit is importable and (b) whether web_demo.py
+    # is present. web_demo.py ships in an upstream repository, not in this package, so exit 2 is
+    # correct here for that reason.
+    #
+    # The original assertion was `x.get("streamlit") is False`, which describes the host rather than
+    # the tool: it passed only on a machine without Streamlit installed. What belongs in a self-test
+    # is the contract — valid JSON, the promised fields, a boolean for streamlit, and a specific
+    # error when Streamlit really is missing.
+    def _check_serve_web(report):
+        if not isinstance(report, dict):
+            return False
+        if report.get("tool") != "mr-serve-web":
+            return False
+        if not isinstance(report.get("streamlit"), bool):
+            return False
+        if report.get("ok") is not False:
+            return False
+        if not report.get("error"):
+            return False
+        # When Streamlit is absent the reported error must name it; when it is present the error must
+        # be about web_demo.py. Either way the message has to match the field it describes.
+        if report["streamlit"] is False:
+            return "streamlit" in str(report["error"]).lower()
+        return "web_demo" in str(report["error"]).lower()
+
     case("D14 serve_web --check", ["serve_web.py", "--check"], 2, cwd=TOOLS,
-         check=lambda x: x.get("streamlit") is False, group="D")
+         check=_check_serve_web, group="D")
 
     # 评测工具（不依赖 mragent）
     bench = os.path.join(base, "bench")
