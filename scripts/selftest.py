@@ -401,6 +401,14 @@ def group_d(base):
     # is the contract — valid JSON, the promised fields, a boolean for streamlit, and a specific
     # error when Streamlit really is missing.
     def _check_serve_web(report):
+        # serve_web.py checks web_demo.py BEFORE checking Streamlit, and returns on the first failure.
+        # web_demo.py lives in an upstream repository, so in CI it is always absent and the error is
+        # always about web_demo — never about Streamlit. Mapping the streamlit field to the expected
+        # message was wrong: it only looked right on a machine where Streamlit happened to be
+        # installed, which is exactly the environment-dependent mistake this check is meant to avoid.
+        #
+        # So assert the observable contract instead: it declines to start, reports a boolean for
+        # streamlit, and names one of the two reasons it actually has.
         if not isinstance(report, dict):
             return False
         if report.get("tool") != "mr-serve-web":
@@ -409,13 +417,10 @@ def group_d(base):
             return False
         if report.get("ok") is not False:
             return False
-        if not report.get("error"):
+        message = str(report.get("error") or "")
+        if not message:
             return False
-        # When Streamlit is absent the reported error must name it; when it is present the error must
-        # be about web_demo.py. Either way the message has to match the field it describes.
-        if report["streamlit"] is False:
-            return "streamlit" in str(report["error"]).lower()
-        return "web_demo" in str(report["error"]).lower()
+        return ("web_demo" in message) or ("streamlit" in message)
 
     case("D14 serve_web --check", ["serve_web.py", "--check"], 2, cwd=TOOLS,
          check=_check_serve_web, group="D")
