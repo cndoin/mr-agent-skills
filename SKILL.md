@@ -313,5 +313,8 @@ python scripts/selftest.py --quick  # 跳过真实网络探测
 python scripts/selftest.py --json   # 输出 JSON，失败时退出码 1（可直接接 CI）
 ```
 
+`--json` 的 stdout 是单一 JSON 文档、进度写 stderr；按 `passed`、
+`skipped`、`failed` 和各用例 `status` 判断执行结果，不能把跳过当作通过。
+
 发布或改动后必跑。它会真实调用每个脚本的入口，
 断言退出码、JSON 合法性、错误路径契约与路径穿越防护。

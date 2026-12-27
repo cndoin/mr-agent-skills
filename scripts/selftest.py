@@ -15,9 +15,10 @@
    另一个环境（preflight 会报出来）。
 3. **每个用例前清空凭据环境变量**，否则"缺 token 应报错"这类用例会
    因为外部环境里恰好有 token 而假失败 —— 测试必须可重复。
-4. 退出码：全绿 0，有失败 1。CI 可直接接。
+4. 退出码：没有已记录失败时 0，有失败或框架中断时 1。跳过不等于通过。
 """
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(SKILL_ROOT, "scripts")
@@ -93,7 +95,7 @@ def case(name, args, expect_exit=None, cwd=None, env=None, check=None,
 
 def skip(name, why, group=""):
     RESULTS.append({"case": name, "group": group, "ok": True, "exit": "-",
-                    "detail": "SKIP: " + why})
+                    "status": "skipped", "detail": "SKIP: " + why})
     print("[SKIP] %-40s %s" % (name, why))
 
 
@@ -1361,48 +1363,80 @@ def group_l():
            group="L")
 
 
-def main():
+def summarize_cases(aborted=False):
+    """保持旧 ok/failed 字段，但单列真实通过与跳过状态。"""
+    cases = []
+    for result in RESULTS:
+        status = ("skipped" if result.get("status") == "skipped"
+                  else "passed" if result["ok"] else "failed")
+        cases.append(dict(result, status=status))
+    passed = sum(r["status"] == "passed" for r in cases)
+    skipped = sum(r["status"] == "skipped" for r in cases)
+    failed = sum(r["status"] == "failed" for r in cases)
+    return {"total": len(cases), "passed": passed, "skipped": skipped,
+            "failed": failed, "executed": passed + failed, "ok": failed == 0,
+            "aborted": aborted, "cases": cases}
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description="mr-agent 全量自检")
     ap.add_argument("--quick", action="store_true", help="跳过真实网络探测")
-    ap.add_argument("--json", action="store_true", help="结果输出为 JSON")
-    args = ap.parse_args()
+    ap.add_argument("--json", action="store_true", help="stdout 仅输出 JSON，进度写入 stderr")
+    args = ap.parse_args(argv)
     global QUICK
     QUICK = args.quick
+    RESULTS.clear()
 
-    base = tempfile.mkdtemp(prefix="mragentselftest-")
-    sys.stderr.write("[selftest] 技能根目录: %s\n" % SKILL_ROOT)
-    sys.stderr.write("[selftest] 临时目录  : %s\n" % base)
-    try:
-        group_a(args.quick)
-        group_b()
-        group_c(base)
-        group_d(base)
-        group_e()
-        group_fg()
-        group_h()
-        group_i()
-        group_j(base)
-        group_k()
-        group_l()
-        doc_case_count()
-    finally:
-        shutil.rmtree(base, ignore_errors=True)
+    # 机器模式必须能够直接 json.loads(stdout)，人类进度保留在 stderr；
+    # 不使用 --json 时仍按原有语义在 stdout 显示逐条结果。
+    progress = sys.stderr if args.json else sys.stdout
+    aborted = False
+    with contextlib.redirect_stdout(progress):
+        base = None
+        try:
+            base = tempfile.mkdtemp(prefix="mragentselftest-")
+            sys.stderr.write("[selftest] 技能根目录: %s\n" % SKILL_ROOT)
+            sys.stderr.write("[selftest] 临时目录  : %s\n" % base)
+            group_a(args.quick)
+            group_b()
+            group_c(base)
+            group_d(base)
+            group_e()
+            group_fg()
+            group_h()
+            group_i()
+            group_j(base)
+            group_k()
+            group_l()
+            doc_case_count()
+        except Exception as exc:
+            # 自检框架自身异常也要明确失败，保留已执行结果而非输出假绿。
+            aborted = True
+            RESULTS.append({"case": "自检框架异常", "group": "harness", "ok": False,
+                            "exit": "EXC", "detail": "%s: %s" % (type(exc).__name__, exc)})
+            traceback.print_exc(file=sys.stderr)
+        finally:
+            if base is not None:
+                shutil.rmtree(base, ignore_errors=True)
 
-    fails = [r for r in RESULTS if not r["ok"]]
-    total = len(RESULTS)
-    print()
-    print("=" * 78)
-    print("总计 %d 用例，失败 %d" % (total, len(fails)))
-    for f in fails:
-        print("  FAIL %-40s exit=%r %s" % (f["case"], f["exit"], f["detail"]))
-    print("=" * 78)
+        report = summarize_cases(aborted=aborted)
+        print()
+        print("=" * 78)
+        print("总计 %d 用例，失败 %d，通过 %d，跳过 %d" %
+              (report["total"], report["failed"], report["passed"], report["skipped"]))
+        if report["aborted"]:
+            print("自检提前终止，以上仅为已记录的用例。")
+        for f in report["cases"]:
+            if f["status"] == "failed":
+                print("  FAIL %-40s exit=%r %s" % (f["case"], f["exit"], f["detail"]))
+        print("=" * 78)
 
     if args.json:
-        json.dump({"total": total, "failed": len(fails),
-                   "ok": len(fails) == 0, "cases": RESULTS},
-                  sys.stdout, ensure_ascii=False, indent=2)
+        # ASCII escapes keep JSON machine-readable even on non-UTF-8 consoles;
+        # json.loads reconstructs the original Chinese strings.
+        json.dump(report, sys.stdout, ensure_ascii=True, indent=2)
         sys.stdout.write("\n")
-    return 0 if not fails else 1
+    return 0 if report["ok"] else 1
 
 
 if __name__ == "__main__":

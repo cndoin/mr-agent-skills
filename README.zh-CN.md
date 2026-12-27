@@ -182,6 +182,10 @@ python scripts/selftest.py --quick    # 跳过真实网络探测
 python scripts/selftest.py --json     # 输出 JSON，供 CI 消费（失败时退出码 1）
 ```
 
+`--json` 模式的 stdout 仅包含一份 JSON 报告，逐条进度转到 stderr。
+报告单列 `passed`、`skipped`、`failed`，每条用例也有 `status`；
+`ok:true` 仅代表没有已记录的失败，不代表跳过的检查已执行。发生失败退出码为 1。
+
 覆盖：参数契约（错误路径也必须返回 JSON）、路径穿越防护、畸形 CSV、
 编码异常、深层嵌套、凭据脱敏、打包排除 `test.R`、开源卫生（无硬编码密钥）。
 
