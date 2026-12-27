@@ -127,7 +127,7 @@ Check the current model name and API compatibility with [DeepSeek's API document
 ## Safety and scientific scope
 
 - MR estimates depend on instrument quality, study design, sample overlap, and data availability. This workflow does not prove causality, replace expert review, or provide clinical advice.
-- Upstream MRAgent can return exit code zero without running an MR. The runner checks for `mr_run.csv` before reporting success.
+- Upstream MRAgent can return exit code zero without running an MR. The runner requires a structurally valid, nonempty `mr_run.csv` and rejects nonzero upstream exits. This proves only that step 8 produced candidate pairs; it does not verify completed MR analysis in step 9.
 - Upstream writes the OpenGWAS JWT into a temporary `test.R`; the runner attempts to redact it, and the results exporter excludes it by default. See the [security policy](SECURITY.md) before sharing run files.
 - UMLS synonym expansion is **off by default**. Enabling `--synonyms` in the full workflow uses the upstream embedded UMLS key; the standalone synonym tool requires your own key.
 - GWAS summary statistics and the 10 MB catalogue CSV are not distributed here. The catalogue is downloaded to a user cache when requested.

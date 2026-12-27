@@ -257,6 +257,49 @@ def group_b():
                         "ok": False, "exit": rc, "detail": str(exc)})
         print("[FAIL] B15 %s" % exc)
 
+    # 用完全离线的本地 stub 模拟上游写产物及 SystemExit；不运行 MR、不访问外部 API。
+    with tempfile.TemporaryDirectory(prefix="mragent-artifact-") as fixture:
+        fake = os.path.join(fixture, "stub")
+        os.makedirs(fake)
+        with open(os.path.join(fake, "mragent.py"), "w", encoding="utf-8") as fh:
+            fh.write("""import os
+from pathlib import Path
+class MRAgent:
+    def __init__(self, **kwargs):
+        pass
+    def run(self, step):
+        if os.environ.get("FIXTURE_NO_CSV") != "1":
+            p = Path("output/run/mr_run.csv")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(os.environ["FIXTURE_CSV"], encoding="utf-8")
+        if "FIXTURE_EXIT" in os.environ:
+            raise SystemExit(int(os.environ["FIXTURE_EXIT"]))
+MRAgentOE = MRAgent
+""")
+        valid = "Exposure,Outcome,oeID\nfixture-x,fixture-y,1\n"
+        common = {"PYTHONPATH": fake, "MRAGENT_GWAS_TOKEN": "fixture-token",
+                  "OPENAI_API_KEY": "fixture-key"}
+        args = [RUN, "--mode", "OE", "--exposure", "fixture-x",
+                "--outcome", "fixture-y", "--steps", "8,9",
+                "--workdir", os.path.join(fixture, "runs")]
+        for label, csv_text, overrides, expected, status in (
+            ("B20 空 mr_run 非成功", "", {}, 1, "invalid"),
+            ("B21 有效 step8 组合", valid, {}, 0, "step8_pairs_present"),
+            ("B22 非零 SystemExit 不被 CSV 掩盖", valid, {"FIXTURE_EXIT": "7"}, 1,
+             "step8_pairs_present"),
+            ("B23 静默 exit0 无 CSV", "", {"FIXTURE_EXIT": "0", "FIXTURE_NO_CSV": "1"},
+             1, "missing"),
+        ):
+            env = dict(common, FIXTURE_CSV=csv_text)
+            env.update(overrides)
+            case(label, args, expected, env=env, group="B",
+                 check=lambda d, code=expected, st=status, extra=overrides: (
+                     d.get("ok") is (code == 0) and
+                     d.get("mr_run_evidence", {}).get("status") == st and
+                     d.get("mr_run_evidence", {}).get("analysis_verified") is False and
+                     ("FIXTURE_EXIT" not in extra or
+                      d.get("system_exit_code") == int(extra["FIXTURE_EXIT"]))))
+
 
 # ------------------------------------------------------------------ C
 def group_c(base):
@@ -306,6 +349,23 @@ def group_c(base):
     RESULTS.append({"case": "C11 summarize --help", "group": "C", "ok": ok,
                     "exit": rc, "detail": "" if ok else "stdout前80=%r" % out[:80]})
     print("[%s] %-40s exit=%r" % ("PASS" if ok else "FAIL", "C11 summarize --help", rc))
+
+    # 仅文件名、仅表头、错误列、缺值、CSV 引号损坏都不是有效组合。
+    for label, content, expected in (
+        ("C12 mr_run 零字节", "", 1),
+        ("C13 mr_run 仅表头", "Exposure,Outcome\n", 1),
+        ("C14 mr_run 缺列", "X,Y\nfixture-x,fixture-y\n", 1),
+        ("C15 mr_run 含缺失值", "Exposure,Outcome\nfixture-x,NaN\n", 1),
+        ("C16 mr_run 引号损坏", 'Exposure,Outcome\n"fixture-x,fixture-y\n', 1),
+        ("C17 mr_run UTF8 BOM 合法组合", b"\xef\xbb\xbfExposure,Outcome\nfixture-x,fixture-y\n", 0),
+    ):
+        d = mkrun(base, label.split()[0], {"mr_run.csv": content})
+        case(label, [SUM, d], expected, group="C",
+             check=lambda data, code=expected: (
+                 data.get("ok") is (code == 0) and
+                 data.get("mr_run_evidence", {}).get("analysis_verified") is False and
+                 data.get("mr_run_evidence", {}).get("status") ==
+                 ("step8_pairs_present" if code == 0 else "invalid")))
 
 
 # ------------------------------------------------------------------ D
@@ -369,29 +429,42 @@ def group_d(base):
     case("D9 edit_csv 备份存在", ["edit_csv.py", "--dir", run_dir, "--file",
                                   "mr_run.csv", "--show"], 0, cwd=TOOLS, group="D")
 
-    # 离线 GWAS 需要 opengwas.csv；仓库不分发它，缺失时先尝试下载
+    # --quick 必须真正离线，不能因宿主机缺缓存偷偷下载公开清单。
+    # 使用自造的纯元数据 fixture 验证同一检索 CLI，不含真实 GWAS 记录。
+    gwas_env = None
+    trait, exact_trait = "back pain", "Body mass index"
+    if QUICK:
+        catalog = os.path.join(base, "synthetic-opengwas.csv")
+        with open(catalog, "w", encoding="utf-8", newline="") as fh:
+            fh.write("id,trait,population,sample_size\n"
+                     "fixture-a,synthetic trait alpha,fixture,10\n"
+                     "fixture-b,synthetic trait beta,fixture,20\n")
+        gwas_env = {"MRAGENT_OPENGWAS_CSV": catalog}
+        trait, exact_trait = "synthetic trait alpha", "synthetic trait beta"
+
     def gwas_ready():
-        rc, out, _ = run(["mr_gwas.py", "--keyword", "back pain", "--limit", "1"],
-                         cwd=TOOLS)
+        rc, out, _ = run(["mr_gwas.py", "--keyword", trait, "--limit", "1"],
+                         cwd=TOOLS, env=gwas_env)
         try:
-            return json.loads(out).get("ok") is True
+            return rc == 0 and json.loads(out).get("ok") is True
         except Exception:
             return False
-    if not gwas_ready():
+    if not QUICK and not gwas_ready():
         sys.stderr.write("[selftest] 离线清单缺失，尝试下载…\n")
         run(["mr_gwas.py", "--fetch"], cwd=TOOLS, timeout=300)
 
-    if gwas_ready():
-        case("D10 mr_gwas 离线检索", ["mr_gwas.py", "--keyword", "back pain",
-                                      "--limit", "3"], 0, cwd=TOOLS,
+    if gwas_ready() or QUICK:
+        # 快速自检若连 fixture 都读不到，必须失败而不是 SKIP 假绿。
+        case("D10 mr_gwas 离线检索", ["mr_gwas.py", "--keyword", trait,
+                                      "--limit", "3"], 0, cwd=TOOLS, env=gwas_env,
              check=lambda x: x.get("hit_count", 0) > 0, group="D")
         case("D11 mr_gwas 无命中",
              ["mr_gwas.py", "--keyword", "zzz_nonexistent_trait_xyz"], 0,
-             cwd=TOOLS, check=lambda x: x.get("ok") is False
+             cwd=TOOLS, env=gwas_env, check=lambda x: x.get("ok") is False
              and "未命中" in (x.get("note") or ""), group="D")
-        case("D12 mr_gwas 精确匹配", ["mr_gwas.py", "--keyword", "Body mass index",
+        case("D12 mr_gwas 精确匹配", ["mr_gwas.py", "--keyword", exact_trait,
                                       "--exact", "--limit", "3"], 0, cwd=TOOLS,
-             group="D")
+             env=gwas_env, check=lambda x: x.get("hit_count", 0) > 0, group="D")
     else:
         for n in ("D10 mr_gwas 离线检索", "D11 mr_gwas 无命中",
                   "D12 mr_gwas 精确匹配"):

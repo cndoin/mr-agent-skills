@@ -53,7 +53,7 @@ python scripts/summarize_output.py ./mragent-runs/back_pain_O_*/output
 python tools/export_results.py ./mragent-runs/back_pain_O_*/output
 ```
 
-每次真实运行都会创建新的工作目录；`--dry-run` 不会创建目录。运行器会捕获日志，并检查是否生成 `mr_run.csv`，而不是单看进程退出码。
+每次真实运行都会创建新的工作目录；`--dry-run` 不会创建目录。运行器会捕获日志、拒绝非零退出，并检查 `mr_run.csv` 是否含非空有效组合；该证据仅对应 step8，不证明 step9 MR 分析完成。
 
 ## 选择模式
 

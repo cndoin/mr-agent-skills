@@ -53,7 +53,7 @@ metadata:
    或 `model_type='ollama'`（本地，不需要 key）。调用时固定 `seed=42`。
 7. **step3 会静默退出且退出码为 0。** 当 LLM 判定所有暴露-结局对都已经做过 MR
    （`MRorNot` 全是 `Yes`）时，源码直接 `sys.exit(0)` —— 进程看起来“成功”了，
-   但**一个 MR 都没跑**。判成败必须看 `mr_run.csv` 是否存在，**不要用退出码判断**。
+   但**一个 MR 都没跑**。必须检查 `mr_run.csv` 的非空有效组合，并拒绝非零退出；有效组合仅证明 step8 完成候选准备，不证明 step9 MR 分析完成。
 8. **技能目录叫 `mr-agent` 而不叫 `mragent`，是故意的。**
    若目录名与 Python 包同名，在该目录的父级下跑 python
    会技能目录当成命名空间包导入，报
@@ -308,7 +308,7 @@ python install.py --target deepseek
 ## 自检
 
 ```bash
-python scripts/selftest.py          # 全量，122 条用例
+python scripts/selftest.py          # 全量，132 条用例
 python scripts/selftest.py --quick  # 跳过真实网络探测
 python scripts/selftest.py --json   # 输出 JSON，失败时退出码 1（可直接接 CI）
 ```

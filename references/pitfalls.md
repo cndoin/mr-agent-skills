@@ -17,9 +17,7 @@ if df.empty:
 当 step2 把所有暴露-结局对都判成 `MRorNot='Yes'`（既往已做过 MR）时，
 step3 直接退出，**退出码 0**，看起来像成功，但一个 MR 都没跑。
 
-**判成败只看 `mr_run.csv` 是否存在**，不要用退出码。`scripts/run_mr.py` 已经
-捕获 `SystemExit` 并给出 warning，`scripts/summarize_output.py` 也会把
-"缺 mr_run.csv" 标成 `ok: false`。
+**不能仅凭退出码或 `mr_run.csv` 文件名判成功**。`scripts/run_mr.py` 拒绝非零 SystemExit 和无效候选文件；`scripts/summarize_output.py` 也将缺失、空或畸形 CSV 标为 `ok: false`。有效组合仅是 step8 证据，不能证明 step9 MR 分析完成。
 
 ### 2. `gwas_token` 无效 → step5 之后全空
 

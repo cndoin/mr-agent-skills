@@ -85,7 +85,7 @@ mr-agent/
 │   ├── preflight.py              # 环境预检 → 结构化 JSON
 │   ├── run_mr.py                 # 统一运行入口（独立目录 + 日志捕获 + 静默失败捕获）
 │   ├── summarize_output.py       # 解析 output/ → 结构化摘要
-│   └── selftest.py               # 122 条自检用例
+│   └── selftest.py               # 132 条自检用例
 └── tools/                        # 原子能力（AI 可单独调用）
     ├── _common.py                # 共享层：JSON 契约、mragent 导入、fd 重定向
     ├── mr_pubmed.py              # PubMed 检索 / 论文详情
@@ -177,7 +177,7 @@ python tools/edit_csv.py --dir <run目录> --file mr_run.csv --row 0 --col MRorN
 ## 自检
 
 ```bash
-python scripts/selftest.py            # 122 条用例
+python scripts/selftest.py            # 132 条用例
 python scripts/selftest.py --quick    # 跳过真实网络探测
 python scripts/selftest.py --json     # 输出 JSON，供 CI 消费（失败时退出码 1）
 ```
@@ -207,7 +207,7 @@ E 组用例断言的正是"没有 mragent 时的降级路径"，装上反而会�
 
 - `preflight.py`：`ready: true/false` + `blocking` 列表，缺什么一目了然。
 - `run_mr.py`：强制 `chdir` 到独立工作目录（避免 `test.R` / `./output` 被并发覆盖）；
-  捕获 `SystemExit` 并用 `mr_run.csv` 判定成败（**不看退出码**）。
+  捕获 `SystemExit`，拒绝非零退出和空/畸形 `mr_run.csv`；有效组合只证明 step8 产物存在，不代表 step9 MR 分析完成。
 - `summarize_output.py`：不依赖 pandas，纯标准库，任何解释器都能跑。
 
 ## 兼容的 Agent
