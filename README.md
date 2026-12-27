@@ -127,7 +127,7 @@ Check the current model name and API compatibility with [DeepSeek's API document
 ## Safety and scientific scope
 
 - MR estimates depend on instrument quality, study design, sample overlap, and data availability. This workflow does not prove causality, replace expert review, or provide clinical advice.
-- Upstream MRAgent can return exit code zero without running an MR. The runner checks for `mr_run.csv` before reporting success.
+- Upstream MRAgent can return exit code zero without running an MR. The runner requires a structurally valid, nonempty `mr_run.csv` and rejects nonzero upstream exits. This proves only that step 8 produced candidate pairs; it does not verify completed MR analysis in step 9.
 - Upstream writes the OpenGWAS JWT into a temporary `test.R`; the runner attempts to redact it, and the results exporter excludes it by default. See the [security policy](SECURITY.md) before sharing run files.
 - UMLS synonym expansion is **off by default**. Enabling `--synonyms` in the full workflow uses the upstream embedded UMLS key; the standalone synonym tool requires your own key.
 - GWAS summary statistics and the 10 MB catalogue CSV are not distributed here. The catalogue is downloaded to a user cache when requested.
@@ -147,8 +147,14 @@ Detailed implementation references are being translated incrementally. The [Engl
 
 ```bash
 python scripts/selftest.py --quick
+python scripts/selftest.py --quick --json
+python -m unittest discover -s tests -p "test_*.py"
 python install.py --list
 ```
+
+With `--json`, stdout contains exactly one JSON report; readable progress goes to stderr. The report separates passed, skipped and failed cases, and exits nonzero for failures. `ok: true` means no recorded failures, not that skipped checks ran.
+
+The exporter refuses to replace a source file or follow file links, checks a staged ZIP before atomic replacement, and does not overwrite an existing non-ZIP destination. See [Security](SECURITY.md) for the limits of these checks.
 
 The quick self-test covers helper-script contracts and offline behavior. It does not run a full MR analysis or validate live OpenGWAS, PubMed, R, or LLM services.
 

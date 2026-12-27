@@ -10,7 +10,7 @@ numpy/pandas 版本锁而无法运行。
   python summarize_output.py <output根目录或某个run目录>
   python summarize_output.py ./mragent-runs/back_pain_O_xxx/output
 
-判成败的关键：mr_run.csv 是否存在。存在才说明真的跑了 MR。
+mr_run.csv 只记录 step8 待分析组合；非空且结构有效不代表 step9 已完成。
 """
 
 import csv
@@ -33,6 +33,54 @@ def read_csv_rows(path):
             return list(csv.DictReader(fh))
     except Exception as exc:
         return [{"__error__": "%s" % exc}]
+
+
+def inspect_mr_run(path, limit=50):
+    """检查 step8 候选组合的最小 CSV 契约，不验证 MR 分析本身。"""
+    result = {"valid": False, "row_count": 0, "valid_pair_count": 0,
+              "combos": [], "analysis_verified": False}
+    if not path:
+        result.update(status="missing", error="未找到 mr_run.csv")
+        return result
+    try:
+        for encoding in ("utf-8-sig", "latin-1"):
+            try:
+                with open(path, newline="", encoding=encoding) as fh:
+                    rows = list(csv.reader(fh, strict=True))
+                break
+            except UnicodeDecodeError:
+                continue
+    except (OSError, csv.Error) as exc:
+        result.update(status="invalid", error="无法读取 mr_run.csv: %s" % exc)
+        return result
+
+    if not rows or not rows[0]:
+        result.update(status="invalid", error="mr_run.csv 缺少表头")
+        return result
+    header = rows[0]
+    data = [row for row in rows[1:] if row]
+    result["row_count"] = len(data)
+    if (len(set(header)) != len(header) or
+            not {"Exposure", "Outcome"}.issubset(header)):
+        result.update(status="invalid", error="mr_run.csv 缺少唯一的 Exposure/Outcome 列")
+        return result
+    e_index, o_index = header.index("Exposure"), header.index("Outcome")
+    missing = {"", "none", "null", "nan"}
+    combos = set()
+    for row in data:
+        if len(row) != len(header):
+            continue
+        exposure, outcome = row[e_index].strip(), row[o_index].strip()
+        if exposure.casefold() in missing or outcome.casefold() in missing:
+            continue
+        result["valid_pair_count"] += 1
+        combos.add("%s -> %s" % (exposure, outcome))
+    result["combos"] = sorted(combos)[:limit]
+    if not data or result["valid_pair_count"] != len(data):
+        result.update(status="invalid", error="mr_run.csv 为空或含缺失/畸形暴露结局组合")
+        return result
+    result.update(valid=True, status="step8_pairs_present")
+    return result
 
 
 def find_first(root, filename):
@@ -63,10 +111,12 @@ def summarize(root, limit=50):
     snp_path = find_first(root, OUTCOME_SNP_CSV)
     run_path = find_first(root, MR_RUN_CSV)
 
+    evidence = inspect_mr_run(run_path, limit=limit)
     report = {
         "tool": "mragent-summarize",
         "root": root,
-        "ok": run_path is not None,
+        "ok": evidence["valid"],
+        "mr_run_evidence": evidence,
         "artifacts": {
             "exposure_and_outcome": eo_path,
             "outcome_snp": snp_path,
@@ -104,19 +154,15 @@ def summarize(root, limit=50):
         }
 
     if run_path:
-        rows = read_csv_rows(run_path)
-        combos = []
-        for row in rows:
-            e, o = row.get("Exposure"), row.get("Outcome")
-            if e and o:
-                combos.append("%s -> %s" % (e, o))
         report["mr_run"] = {
-            "row_count": len(rows),
-            "combos": sorted(set(combos))[:limit],
+            "row_count": evidence["row_count"],
+            "combos": evidence["combos"],
         }
+    if not evidence["valid"]:
+        report["warning"] = evidence["error"]
     else:
-        report["warning"] = ("未找到 mr_run.csv —— 说明流程没走到 step8。"
-                             "若进程退出码为 0，极可能是 step3 判定所有对都已做过 MR 后 sys.exit(0)")
+        report["note"] = ("仅确认 step8 候选组合结构有效；"
+                          "不证明 step9 MR 分析实际完成或结果有效。")
 
     report["pdfs"] = collect_pdfs(root)
     report["pdf_total"] = sum(len(v) for v in report["pdfs"].values())
@@ -132,13 +178,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="summarize_output.py",
         description="解析 MRAgent 的 output/ 目录，产出结构化 JSON 摘要",
-        epilog="判成败的关键：mr_run.csv 是否存在（存在才说明真的跑了 MR）")
+        epilog="验证 step8 候选组合结构；不验证 step9 MR 结果")
     ap.add_argument("directory", nargs="?",
                     help="output 根目录，或某个 run 目录（含 output/ 的那层）")
     ap.add_argument("--limit", type=int, default=50,
                     help="pairs / combos 的最大输出条数，默认 50")
     ap.add_argument("--strict", action="store_true",
-                    help="未找到 mr_run.csv 时退出码 1（默认也是 1，此开关仅作显式声明）")
+                    help="mr_run.csv 缺失或无有效组合时退出码 1（默认行为）")
     args = ap.parse_args(argv)
 
     if not args.directory:

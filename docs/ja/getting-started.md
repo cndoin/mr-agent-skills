@@ -53,7 +53,7 @@ python scripts/summarize_output.py ./mragent-runs/back_pain_O_*/output
 python tools/export_results.py ./mragent-runs/back_pain_O_*/output
 ```
 
-実解析では毎回新しい作業ディレクトリを作成します。`--dry-run` はディレクトリを作らず設定だけを表示します。成功判定では終了コードだけでなく `mr_run.csv` の生成を確認します。
+実解析では毎回新しい作業ディレクトリを作成します。`--dry-run` はディレクトリを作らず設定だけを表示します。非ゼロの終了コードを拒否し、`mr_run.csv` に有効な候補ペアがあるか確認します。これは step 8 の証拠であり、step 9 の MR 分析の完了を証明するものではありません。
 
 ## モード
 

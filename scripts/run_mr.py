@@ -31,6 +31,11 @@ import sys
 import traceback
 from datetime import datetime
 
+if __package__:
+    from .summarize_output import inspect_mr_run
+else:
+    from summarize_output import inspect_mr_run
+
 # MRAgent 写死的中间产物文件名（源码实测，README 里的 outcome/run 是错的）
 EXPOSURE_OUTCOME_CSV = "Exposure_and_Outcome.csv"
 OUTCOME_SNP_CSV = "Outcome_SNP.csv"
@@ -299,7 +304,7 @@ def main():
         sys.stdout.write("\n")
         return 1
 
-    # 用产物判断成败，不用退出码
+    # 非空的有效 step8 组合是必要证据，不是 step9 已完成的证据。
     out_root = os.path.join(workdir, "output")
     run_csv = None
     for root, _dirs, files in os.walk(out_root):
@@ -314,11 +319,20 @@ def main():
         "outcome_snp": os.path.exists(_first_match(out_root, OUTCOME_SNP_CSV)),
         "mr_run_csv": run_csv,
     }
-    payload["ok"] = run_csv is not None
-    if silent_exit and not run_csv:
-        payload["warning"] = ("进程以 SystemExit 结束且未产生 mr_run.csv —— "
-                              "极可能是 step3 判定所有暴露-结局对都已做过 MR 后 sys.exit(0)，"
-                              "本次一个 MR 都没跑")
+    evidence = inspect_mr_run(run_csv, limit=0)
+    payload["mr_run_evidence"] = evidence
+    # 非零退出是明确失败，不能让已写出的 step8 CSV 掩盖它。
+    upstream_failed = silent_exit and payload["system_exit_code"] not in (None, 0)
+    payload["ok"] = evidence["valid"] and not upstream_failed
+    if upstream_failed:
+        payload["error"] = "上游以非零 SystemExit 结束，不能判定本次运行成功"
+    if not evidence["valid"]:
+        payload["warning"] = evidence["error"]
+        if silent_exit and not upstream_failed and not run_csv:
+            payload["warning"] += ("；可能是 step3 判定所有对都已做过 MR 后 sys.exit(0)")
+    if evidence["valid"]:
+        payload["note"] = ("仅确认 step8 候选组合结构有效；"
+                           "不证明 step9 MR 分析实际完成或结果有效。")
     json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 0 if payload["ok"] else 1

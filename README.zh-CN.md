@@ -85,7 +85,7 @@ mr-agent/
 │   ├── preflight.py              # 环境预检 → 结构化 JSON
 │   ├── run_mr.py                 # 统一运行入口（独立目录 + 日志捕获 + 静默失败捕获）
 │   ├── summarize_output.py       # 解析 output/ → 结构化摘要
-│   └── selftest.py               # 122 条自检用例
+│   └── selftest.py               # 132 条自检用例
 └── tools/                        # 原子能力（AI 可单独调用）
     ├── _common.py                # 共享层：JSON 契约、mragent 导入、fd 重定向
     ├── mr_pubmed.py              # PubMed 检索 / 论文详情
@@ -156,7 +156,7 @@ python scripts/run_mr.py --mode O --outcome "back pain" --steps 3,4,5,6,7,8,9,10
 # 4. 出摘要
 python scripts/summarize_output.py ./mragent-runs/back_pain_O_*/output
 
-# 5. 打包交付
+# 5. 打包交付（不覆盖源文件；拒绝链接，临时 ZIP 校验后发布）
 python tools/export_results.py ./mragent-runs/back_pain_O_*/output
 ```
 
@@ -177,10 +177,14 @@ python tools/edit_csv.py --dir <run目录> --file mr_run.csv --row 0 --col MRorN
 ## 自检
 
 ```bash
-python scripts/selftest.py            # 122 条用例
+python scripts/selftest.py            # 132 条用例
 python scripts/selftest.py --quick    # 跳过真实网络探测
 python scripts/selftest.py --json     # 输出 JSON，供 CI 消费（失败时退出码 1）
 ```
+
+`--json` 模式的 stdout 仅包含一份 JSON 报告，逐条进度转到 stderr。
+报告单列 `passed`、`skipped`、`failed`，每条用例也有 `status`；
+`ok:true` 仅代表没有已记录的失败，不代表跳过的检查已执行。发生失败退出码为 1。
 
 覆盖：参数契约（错误路径也必须返回 JSON）、路径穿越防护、畸形 CSV、
 编码异常、深层嵌套、凭据脱敏、打包排除 `test.R`、开源卫生（无硬编码密钥）。
@@ -207,7 +211,7 @@ E 组用例断言的正是"没有 mragent 时的降级路径"，装上反而会�
 
 - `preflight.py`：`ready: true/false` + `blocking` 列表，缺什么一目了然。
 - `run_mr.py`：强制 `chdir` 到独立工作目录（避免 `test.R` / `./output` 被并发覆盖）；
-  捕获 `SystemExit` 并用 `mr_run.csv` 判定成败（**不看退出码**）。
+  捕获 `SystemExit`，拒绝非零退出和空/畸形 `mr_run.csv`；有效组合只证明 step8 产物存在，不代表 step9 MR 分析完成。
 - `summarize_output.py`：不依赖 pandas，纯标准库，任何解释器都能跑。
 
 ## 兼容的 Agent

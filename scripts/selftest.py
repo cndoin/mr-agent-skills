@@ -15,9 +15,10 @@
    另一个环境（preflight 会报出来）。
 3. **每个用例前清空凭据环境变量**，否则"缺 token 应报错"这类用例会
    因为外部环境里恰好有 token 而假失败 —— 测试必须可重复。
-4. 退出码：全绿 0，有失败 1。CI 可直接接。
+4. 退出码：没有已记录失败时 0，有失败或框架中断时 1。跳过不等于通过。
 """
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(SKILL_ROOT, "scripts")
@@ -93,7 +95,7 @@ def case(name, args, expect_exit=None, cwd=None, env=None, check=None,
 
 def skip(name, why, group=""):
     RESULTS.append({"case": name, "group": group, "ok": True, "exit": "-",
-                    "detail": "SKIP: " + why})
+                    "status": "skipped", "detail": "SKIP: " + why})
     print("[SKIP] %-40s %s" % (name, why))
 
 
@@ -257,6 +259,49 @@ def group_b():
                         "ok": False, "exit": rc, "detail": str(exc)})
         print("[FAIL] B15 %s" % exc)
 
+    # 用完全离线的本地 stub 模拟上游写产物及 SystemExit；不运行 MR、不访问外部 API。
+    with tempfile.TemporaryDirectory(prefix="mragent-artifact-") as fixture:
+        fake = os.path.join(fixture, "stub")
+        os.makedirs(fake)
+        with open(os.path.join(fake, "mragent.py"), "w", encoding="utf-8") as fh:
+            fh.write("""import os
+from pathlib import Path
+class MRAgent:
+    def __init__(self, **kwargs):
+        pass
+    def run(self, step):
+        if os.environ.get("FIXTURE_NO_CSV") != "1":
+            p = Path("output/run/mr_run.csv")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(os.environ["FIXTURE_CSV"], encoding="utf-8")
+        if "FIXTURE_EXIT" in os.environ:
+            raise SystemExit(int(os.environ["FIXTURE_EXIT"]))
+MRAgentOE = MRAgent
+""")
+        valid = "Exposure,Outcome,oeID\nfixture-x,fixture-y,1\n"
+        common = {"PYTHONPATH": fake, "MRAGENT_GWAS_TOKEN": "fixture-token",
+                  "OPENAI_API_KEY": "fixture-key"}
+        args = [RUN, "--mode", "OE", "--exposure", "fixture-x",
+                "--outcome", "fixture-y", "--steps", "8,9",
+                "--workdir", os.path.join(fixture, "runs")]
+        for label, csv_text, overrides, expected, status in (
+            ("B20 空 mr_run 非成功", "", {}, 1, "invalid"),
+            ("B21 有效 step8 组合", valid, {}, 0, "step8_pairs_present"),
+            ("B22 非零 SystemExit 不被 CSV 掩盖", valid, {"FIXTURE_EXIT": "7"}, 1,
+             "step8_pairs_present"),
+            ("B23 静默 exit0 无 CSV", "", {"FIXTURE_EXIT": "0", "FIXTURE_NO_CSV": "1"},
+             1, "missing"),
+        ):
+            env = dict(common, FIXTURE_CSV=csv_text)
+            env.update(overrides)
+            case(label, args, expected, env=env, group="B",
+                 check=lambda d, code=expected, st=status, extra=overrides: (
+                     d.get("ok") is (code == 0) and
+                     d.get("mr_run_evidence", {}).get("status") == st and
+                     d.get("mr_run_evidence", {}).get("analysis_verified") is False and
+                     ("FIXTURE_EXIT" not in extra or
+                      d.get("system_exit_code") == int(extra["FIXTURE_EXIT"]))))
+
 
 # ------------------------------------------------------------------ C
 def group_c(base):
@@ -306,6 +351,23 @@ def group_c(base):
     RESULTS.append({"case": "C11 summarize --help", "group": "C", "ok": ok,
                     "exit": rc, "detail": "" if ok else "stdout前80=%r" % out[:80]})
     print("[%s] %-40s exit=%r" % ("PASS" if ok else "FAIL", "C11 summarize --help", rc))
+
+    # 仅文件名、仅表头、错误列、缺值、CSV 引号损坏都不是有效组合。
+    for label, content, expected in (
+        ("C12 mr_run 零字节", "", 1),
+        ("C13 mr_run 仅表头", "Exposure,Outcome\n", 1),
+        ("C14 mr_run 缺列", "X,Y\nfixture-x,fixture-y\n", 1),
+        ("C15 mr_run 含缺失值", "Exposure,Outcome\nfixture-x,NaN\n", 1),
+        ("C16 mr_run 引号损坏", 'Exposure,Outcome\n"fixture-x,fixture-y\n', 1),
+        ("C17 mr_run UTF8 BOM 合法组合", b"\xef\xbb\xbfExposure,Outcome\nfixture-x,fixture-y\n", 0),
+    ):
+        d = mkrun(base, label.split()[0], {"mr_run.csv": content})
+        case(label, [SUM, d], expected, group="C",
+             check=lambda data, code=expected: (
+                 data.get("ok") is (code == 0) and
+                 data.get("mr_run_evidence", {}).get("analysis_verified") is False and
+                 data.get("mr_run_evidence", {}).get("status") ==
+                 ("step8_pairs_present" if code == 0 else "invalid")))
 
 
 # ------------------------------------------------------------------ D
@@ -369,29 +431,42 @@ def group_d(base):
     case("D9 edit_csv 备份存在", ["edit_csv.py", "--dir", run_dir, "--file",
                                   "mr_run.csv", "--show"], 0, cwd=TOOLS, group="D")
 
-    # 离线 GWAS 需要 opengwas.csv；仓库不分发它，缺失时先尝试下载
+    # --quick 必须真正离线，不能因宿主机缺缓存偷偷下载公开清单。
+    # 使用自造的纯元数据 fixture 验证同一检索 CLI，不含真实 GWAS 记录。
+    gwas_env = None
+    trait, exact_trait = "back pain", "Body mass index"
+    if QUICK:
+        catalog = os.path.join(base, "synthetic-opengwas.csv")
+        with open(catalog, "w", encoding="utf-8", newline="") as fh:
+            fh.write("id,trait,population,sample_size\n"
+                     "fixture-a,synthetic trait alpha,fixture,10\n"
+                     "fixture-b,synthetic trait beta,fixture,20\n")
+        gwas_env = {"MRAGENT_OPENGWAS_CSV": catalog}
+        trait, exact_trait = "synthetic trait alpha", "synthetic trait beta"
+
     def gwas_ready():
-        rc, out, _ = run(["mr_gwas.py", "--keyword", "back pain", "--limit", "1"],
-                         cwd=TOOLS)
+        rc, out, _ = run(["mr_gwas.py", "--keyword", trait, "--limit", "1"],
+                         cwd=TOOLS, env=gwas_env)
         try:
-            return json.loads(out).get("ok") is True
+            return rc == 0 and json.loads(out).get("ok") is True
         except Exception:
             return False
-    if not gwas_ready():
+    if not QUICK and not gwas_ready():
         sys.stderr.write("[selftest] 离线清单缺失，尝试下载…\n")
         run(["mr_gwas.py", "--fetch"], cwd=TOOLS, timeout=300)
 
-    if gwas_ready():
-        case("D10 mr_gwas 离线检索", ["mr_gwas.py", "--keyword", "back pain",
-                                      "--limit", "3"], 0, cwd=TOOLS,
+    if gwas_ready() or QUICK:
+        # 快速自检若连 fixture 都读不到，必须失败而不是 SKIP 假绿。
+        case("D10 mr_gwas 离线检索", ["mr_gwas.py", "--keyword", trait,
+                                      "--limit", "3"], 0, cwd=TOOLS, env=gwas_env,
              check=lambda x: x.get("hit_count", 0) > 0, group="D")
         case("D11 mr_gwas 无命中",
              ["mr_gwas.py", "--keyword", "zzz_nonexistent_trait_xyz"], 0,
-             cwd=TOOLS, check=lambda x: x.get("ok") is False
+             cwd=TOOLS, env=gwas_env, check=lambda x: x.get("ok") is False
              and "未命中" in (x.get("note") or ""), group="D")
-        case("D12 mr_gwas 精确匹配", ["mr_gwas.py", "--keyword", "Body mass index",
+        case("D12 mr_gwas 精确匹配", ["mr_gwas.py", "--keyword", exact_trait,
                                       "--exact", "--limit", "3"], 0, cwd=TOOLS,
-             group="D")
+             env=gwas_env, check=lambda x: x.get("hit_count", 0) > 0, group="D")
     else:
         for n in ("D10 mr_gwas 离线检索", "D11 mr_gwas 无命中",
                   "D12 mr_gwas 精确匹配"):
@@ -1288,48 +1363,80 @@ def group_l():
            group="L")
 
 
-def main():
+def summarize_cases(aborted=False):
+    """保持旧 ok/failed 字段，但单列真实通过与跳过状态。"""
+    cases = []
+    for result in RESULTS:
+        status = ("skipped" if result.get("status") == "skipped"
+                  else "passed" if result["ok"] else "failed")
+        cases.append(dict(result, status=status))
+    passed = sum(r["status"] == "passed" for r in cases)
+    skipped = sum(r["status"] == "skipped" for r in cases)
+    failed = sum(r["status"] == "failed" for r in cases)
+    return {"total": len(cases), "passed": passed, "skipped": skipped,
+            "failed": failed, "executed": passed + failed, "ok": failed == 0,
+            "aborted": aborted, "cases": cases}
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description="mr-agent 全量自检")
     ap.add_argument("--quick", action="store_true", help="跳过真实网络探测")
-    ap.add_argument("--json", action="store_true", help="结果输出为 JSON")
-    args = ap.parse_args()
+    ap.add_argument("--json", action="store_true", help="stdout 仅输出 JSON，进度写入 stderr")
+    args = ap.parse_args(argv)
     global QUICK
     QUICK = args.quick
+    RESULTS.clear()
 
-    base = tempfile.mkdtemp(prefix="mragentselftest-")
-    sys.stderr.write("[selftest] 技能根目录: %s\n" % SKILL_ROOT)
-    sys.stderr.write("[selftest] 临时目录  : %s\n" % base)
-    try:
-        group_a(args.quick)
-        group_b()
-        group_c(base)
-        group_d(base)
-        group_e()
-        group_fg()
-        group_h()
-        group_i()
-        group_j(base)
-        group_k()
-        group_l()
-        doc_case_count()
-    finally:
-        shutil.rmtree(base, ignore_errors=True)
+    # 机器模式必须能够直接 json.loads(stdout)，人类进度保留在 stderr；
+    # 不使用 --json 时仍按原有语义在 stdout 显示逐条结果。
+    progress = sys.stderr if args.json else sys.stdout
+    aborted = False
+    with contextlib.redirect_stdout(progress):
+        base = None
+        try:
+            base = tempfile.mkdtemp(prefix="mragentselftest-")
+            sys.stderr.write("[selftest] 技能根目录: %s\n" % SKILL_ROOT)
+            sys.stderr.write("[selftest] 临时目录  : %s\n" % base)
+            group_a(args.quick)
+            group_b()
+            group_c(base)
+            group_d(base)
+            group_e()
+            group_fg()
+            group_h()
+            group_i()
+            group_j(base)
+            group_k()
+            group_l()
+            doc_case_count()
+        except Exception as exc:
+            # 自检框架自身异常也要明确失败，保留已执行结果而非输出假绿。
+            aborted = True
+            RESULTS.append({"case": "自检框架异常", "group": "harness", "ok": False,
+                            "exit": "EXC", "detail": "%s: %s" % (type(exc).__name__, exc)})
+            traceback.print_exc(file=sys.stderr)
+        finally:
+            if base is not None:
+                shutil.rmtree(base, ignore_errors=True)
 
-    fails = [r for r in RESULTS if not r["ok"]]
-    total = len(RESULTS)
-    print()
-    print("=" * 78)
-    print("总计 %d 用例，失败 %d" % (total, len(fails)))
-    for f in fails:
-        print("  FAIL %-40s exit=%r %s" % (f["case"], f["exit"], f["detail"]))
-    print("=" * 78)
+        report = summarize_cases(aborted=aborted)
+        print()
+        print("=" * 78)
+        print("总计 %d 用例，失败 %d，通过 %d，跳过 %d" %
+              (report["total"], report["failed"], report["passed"], report["skipped"]))
+        if report["aborted"]:
+            print("自检提前终止，以上仅为已记录的用例。")
+        for f in report["cases"]:
+            if f["status"] == "failed":
+                print("  FAIL %-40s exit=%r %s" % (f["case"], f["exit"], f["detail"]))
+        print("=" * 78)
 
     if args.json:
-        json.dump({"total": total, "failed": len(fails),
-                   "ok": len(fails) == 0, "cases": RESULTS},
-                  sys.stdout, ensure_ascii=False, indent=2)
+        # ASCII escapes keep JSON machine-readable even on non-UTF-8 consoles;
+        # json.loads reconstructs the original Chinese strings.
+        json.dump(report, sys.stdout, ensure_ascii=True, indent=2)
         sys.stdout.write("\n")
-    return 0 if not fails else 1
+    return 0 if report["ok"] else 1
 
 
 if __name__ == "__main__":

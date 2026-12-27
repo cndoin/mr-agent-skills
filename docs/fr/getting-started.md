@@ -53,7 +53,7 @@ python scripts/summarize_output.py ./mragent-runs/back_pain_O_*/output
 python tools/export_results.py ./mragent-runs/back_pain_O_*/output
 ```
 
-Chaque véritable exécution crée un nouveau dossier. `--dry-run` affiche la configuration sans le créer. Le lanceur vérifie la présence de `mr_run.csv` au lieu de se fier uniquement au code de sortie du processus.
+Chaque véritable exécution crée un nouveau dossier. `--dry-run` affiche la configuration sans le créer. Le lanceur rejette les codes de sortie non nuls et vérifie que `mr_run.csv` contient des paires candidates valides. Cela ne prouve que l’étape 8, pas la réalisation de l’analyse MR à l’étape 9.
 
 ## Modes
 

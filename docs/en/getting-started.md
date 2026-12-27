@@ -53,7 +53,7 @@ python scripts/summarize_output.py ./mragent-runs/back_pain_O_*/output
 python tools/export_results.py ./mragent-runs/back_pain_O_*/output
 ```
 
-Each actual invocation creates a new work directory. `--dry-run` does not create one. The runner captures logs and checks for `mr_run.csv` rather than assuming a zero process exit code means MR completed.
+Each actual invocation creates a new work directory. `--dry-run` does not create one. The runner captures logs, rejects nonzero upstream exits, and checks that `mr_run.csv` contains valid, nonempty candidate pairs. This verifies only step 8 evidence, not completed MR analysis in step 9.
 
 ## Choose a mode
 
