@@ -156,7 +156,7 @@ python scripts/run_mr.py --mode O --outcome "back pain" --steps 3,4,5,6,7,8,9,10
 # 4. 出摘要
 python scripts/summarize_output.py ./mragent-runs/back_pain_O_*/output
 
-# 5. 打包交付
+# 5. 打包交付（不覆盖源文件；拒绝链接，临时 ZIP 校验后发布）
 python tools/export_results.py ./mragent-runs/back_pain_O_*/output
 ```
 

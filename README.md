@@ -148,11 +148,13 @@ Detailed implementation references are being translated incrementally. The [Engl
 ```bash
 python scripts/selftest.py --quick
 python scripts/selftest.py --quick --json
-python -m unittest discover -s tests -p "test_selftest_cli.py"
+python -m unittest discover -s tests -p "test_*.py"
 python install.py --list
 ```
 
 With `--json`, stdout contains exactly one JSON report; readable progress goes to stderr. The report separates passed, skipped and failed cases, and exits nonzero for failures. `ok: true` means no recorded failures, not that skipped checks ran.
+
+The exporter refuses to replace a source file or follow file links, checks a staged ZIP before atomic replacement, and does not overwrite an existing non-ZIP destination. See [Security](SECURITY.md) for the limits of these checks.
 
 The quick self-test covers helper-script contracts and offline behavior. It does not run a full MR analysis or validate live OpenGWAS, PubMed, R, or LLM services.
 
